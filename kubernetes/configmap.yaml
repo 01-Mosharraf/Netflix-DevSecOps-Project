@@ -1,0 +1,12 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: netflix-app-config
+  namespace: netflix
+  labels:
+    app.kubernetes.io/name: netflix-app
+    app.kubernetes.io/part-of: netflix-devsecops
+data:
+  APP_ENV: "production"
+  API_ENDPOINT_URL: "https://api.themoviedb.org/3"
+  HEALTHCHECK_PATH: "/healthz"

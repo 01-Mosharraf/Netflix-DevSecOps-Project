@@ -1,0 +1,14 @@
+apiVersion: v2
+name: netflix
+description: Production-hardened Helm chart for the Netflix Clone DevSecOps application on AWS EKS
+type: application
+version: 0.1.0
+appVersion: "1.0.0"
+keywords:
+  - netflix-clone
+  - devsecops
+  - eks
+  - argocd
+maintainers:
+  - name: 01-Mosharraf
+    url: https://github.com/01-Mosharraf/Netflix-DevSecOps-Project

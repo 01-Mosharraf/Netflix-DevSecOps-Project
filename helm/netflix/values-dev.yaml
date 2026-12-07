@@ -1,0 +1,19 @@
+replicaCount: 1
+
+image:
+  repository: "123456789012.dkr.ecr.us-east-1.amazonaws.com/netflix-clone"
+  tag: "sha-0000000"
+
+config:
+  appEnv: "development"
+
+resources:
+  requests:
+    cpu: 25m
+    memory: 32Mi
+  limits:
+    cpu: 150m
+    memory: 128Mi
+
+autoscaling:
+  enabled: false
