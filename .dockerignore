@@ -1,0 +1,33 @@
+# Version control & editor artifacts
+.git
+.github
+.gitignore
+.vscode
+.idea
+
+# Environment and local secrets
+.env
+.env.*
+!.env.example
+
+# Node & build artifacts
+**/node_modules
+**/dist
+**/build
+**/.test-dist
+**/coverage
+*.log
+
+# Non-application directories
+docs
+screenshots
+kubernetes
+helm
+argocd
+monitoring
+sonarqube
+security
+scripts
+docker-compose.yml
+README.md
+ATTRIBUTION.md

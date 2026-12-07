@@ -1,0 +1,149 @@
+name: Docker Security Scan and ECR Publish
+
+on:
+  workflow_run:
+    workflows:
+      - Continuous Integration
+    types:
+      - completed
+    branches:
+      - main
+  workflow_dispatch:
+    inputs:
+      severity_threshold:
+        description: "Trivy severity threshold that fails the workflow"
+        required: false
+        default: "CRITICAL"
+        type: choice
+        options:
+          - "CRITICAL"
+          - "CRITICAL,HIGH"
+
+permissions:
+  contents: read
+  id-token: write
+  security-events: write
+
+concurrency:
+  group: ecr-publish-${{ github.event.workflow_run.head_sha || github.sha }}
+  cancel-in-progress: false
+
+jobs:
+  scan-and-push-ecr:
+    name: Build, Trivy Gate & Push to AWS ECR
+    if: ${{ github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Determine target commit SHA and immutable image tag
+        id: meta
+        env:
+          WORKFLOW_SHA: ${{ github.event.workflow_run.head_sha }}
+          CURRENT_SHA: ${{ github.sha }}
+        run: |
+          TARGET_SHA="${WORKFLOW_SHA:-$CURRENT_SHA}"
+          SHORT_SHA="${TARGET_SHA:0:7}"
+          echo "target_sha=${TARGET_SHA}" >> "$GITHUB_OUTPUT"
+          echo "short_sha=${SHORT_SHA}" >> "$GITHUB_OUTPUT"
+          echo "image_tag=sha-${SHORT_SHA}" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout exact validated commit
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ steps.meta.outputs.target_sha }}
+
+      - name: Validate AWS OIDC and ECR configuration
+        env:
+          AWS_REGION: ${{ vars.AWS_REGION }}
+          ECR_REPOSITORY: ${{ vars.ECR_REPOSITORY }}
+          AWS_ROLE_SET: ${{ secrets.AWS_ROLE_ARN != '' }}
+        run: |
+          if [ -z "$AWS_REGION" ] || [ -z "$ECR_REPOSITORY" ] || [ "$AWS_ROLE_SET" != "true" ]; then
+            echo "::error::Missing AWS_REGION variable, ECR_REPOSITORY variable, or AWS_ROLE_ARN secret."
+            exit 1
+          fi
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@c47758b77c9736f4b2ef4073d4d51994fabfe349 # v3.7.1
+
+      - name: Build candidate Docker image locally
+        uses: docker/build-push-action@48aba3b46d1b1fec4febb7c5d0c644b249a11355 # v6.10.0
+        with:
+          context: .
+          file: ./Dockerfile
+          load: true
+          push: false
+          tags: local-scan:${{ steps.meta.outputs.image_tag }}
+          build-args: |
+            TMDB_V3_API_KEY=${{ secrets.TMDB_V3_API_KEY }}
+            API_ENDPOINT_URL=${{ vars.VITE_APP_API_ENDPOINT_URL || 'https://api.themoviedb.org/3' }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Scan candidate image with Trivy (generate SARIF)
+        uses: aquasecurity/trivy-action@57a97c7e7821a5776cebc9bb87c984fa69cba8f1 # 0.35.0
+        with:
+          scan-type: image
+          image-ref: local-scan:${{ steps.meta.outputs.image_tag }}
+          trivy-config: security/trivy/trivy.yaml
+          trivyignores: security/trivy/.trivyignore
+          format: sarif
+          output: trivy-ecr-candidate.sarif
+          severity: CRITICAL,HIGH
+          exit-code: "0"
+
+      - name: Enforce Trivy vulnerability threshold before ECR push
+        uses: aquasecurity/trivy-action@57a97c7e7821a5776cebc9bb87c984fa69cba8f1 # 0.35.0
+        with:
+          scan-type: image
+          image-ref: local-scan:${{ steps.meta.outputs.image_tag }}
+          trivy-config: security/trivy/trivy.yaml
+          trivyignores: security/trivy/.trivyignore
+          format: table
+          output: trivy-ecr-candidate.txt
+          severity: ${{ inputs.severity_threshold || vars.TRIVY_SEVERITY_THRESHOLD || 'CRITICAL' }}
+          exit-code: "1"
+
+      - name: Upload Trivy SARIF to GitHub Security
+        if: always()
+        continue-on-error: true
+        uses: github/codeql-action/upload-sarif@df409f7d9260372bd5f19e5b04e83cb3c43714ae # v3.27.9
+        with:
+          sarif_file: trivy-ecr-candidate.sarif
+          category: trivy-ecr-candidate
+
+      - name: Publish Trivy security scan report
+        if: always()
+        uses: actions/upload-artifact@b4b15b8c7c6ac21ea08fcf65892d2ee8f75cf882 # v4.4.3
+        with:
+          name: trivy-ecr-scan-${{ steps.meta.outputs.image_tag }}
+          path: |
+            trivy-ecr-candidate.sarif
+            trivy-ecr-candidate.txt
+          retention-days: 30
+
+      - name: Authenticate with AWS using GitHub OIDC
+        uses: aws-actions/configure-aws-credentials@e3dd6a429d7300a6a4c196c26e071d42e0343502 # v4.0.2
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+          role-session-name: GitHubActions-ECR-Publish
+          mask-aws-account-id: true
+
+      - name: Login to Amazon ECR
+        id: login-ecr
+        uses: aws-actions/amazon-ecr-login@062b18b96a7aff071d4dc91bc00c4c1a7945b076 # v2.0.1
+        with:
+          mask-password: "true"
+
+      - name: Tag and push verified image to Amazon ECR
+        env:
+          ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
+          ECR_REPOSITORY: ${{ vars.ECR_REPOSITORY }}
+          IMAGE_TAG: ${{ steps.meta.outputs.image_tag }}
+          FULL_SHA: ${{ steps.meta.outputs.target_sha }}
+        run: |
+          docker tag "local-scan:${IMAGE_TAG}" "${ECR_REGISTRY}/${ECR_REPOSITORY}:${IMAGE_TAG}"
+          docker tag "local-scan:${IMAGE_TAG}" "${ECR_REGISTRY}/${ECR_REPOSITORY}:${FULL_SHA}"
+          docker push "${ECR_REGISTRY}/${ECR_REPOSITORY}:${IMAGE_TAG}"
+          docker push "${ECR_REGISTRY}/${ECR_REPOSITORY}:${FULL_SHA}"
+          echo "Published verified image with tag ${IMAGE_TAG} to Amazon ECR."

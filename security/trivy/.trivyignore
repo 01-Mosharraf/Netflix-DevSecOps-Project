@@ -1,0 +1,11 @@
+# Trivy Vulnerability Suppression Policy
+# ---------------------------------------------------------------------------
+# RULE: Never suppress a CVE or misconfiguration without documenting:
+#   1. CVE / Check ID
+#   2. Affected package or manifest
+#   3. Technical justification (e.g., non-reachable code path, no fix upstream)
+#   4. Reviewer & expiration date for re-evaluation
+#
+# Example entry (keep commented unless actively approved):
+# # CVE-2024-XXXXX | pkg:npm/example | Not reachable in static Nginx build | Owner: @01-Mosharraf | Expires: 2027-03-01
+# CVE-2024-XXXXX

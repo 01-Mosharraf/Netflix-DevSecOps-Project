@@ -1,0 +1,181 @@
+name: Continuous Deployment (GitOps)
+
+on:
+  workflow_run:
+    workflows:
+      - Docker Security Scan and ECR Publish
+    types:
+      - completed
+    branches:
+      - main
+  workflow_dispatch:
+    inputs:
+      image_tag:
+        description: "Immutable ECR image tag to deploy (e.g. sha-a1b2c3d)"
+        required: true
+        type: string
+      environment:
+        description: "Target values profile"
+        required: false
+        default: "prod"
+        type: choice
+        options:
+          - "prod"
+          - "staging"
+          - "dev"
+      verify_argocd:
+        description: "Actively trigger and wait for ArgoCD sync (requires ARGOCD_SERVER & ARGOCD_AUTH_TOKEN)"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+  id-token: write
+
+concurrency:
+  group: gitops-cd-${{ inputs.environment || 'prod' }}
+  cancel-in-progress: false
+
+jobs:
+  update-gitops-manifests:
+    name: Update GitOps Manifests & Verify ArgoCD Sync
+    if: ${{ github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Resolve target image tag and values file
+        id: target
+        env:
+          WORKFLOW_SHA: ${{ github.event.workflow_run.head_sha }}
+          INPUT_TAG: ${{ inputs.image_tag }}
+          INPUT_ENV: ${{ inputs.environment }}
+        run: |
+          if [ -n "$INPUT_TAG" ]; then
+            IMAGE_TAG="$INPUT_TAG"
+          elif [ -n "$WORKFLOW_SHA" ]; then
+            IMAGE_TAG="sha-${WORKFLOW_SHA:0:7}"
+          else
+            echo "::error::Unable to resolve target image tag."
+            exit 1
+          fi
+
+          if [ -n "$INPUT_ENV" ] && [ "$INPUT_ENV" != "prod" ]; then
+            VALUES_FILE="helm/netflix/values-${INPUT_ENV}.yaml"
+          else
+            VALUES_FILE="helm/netflix/values.yaml"
+          fi
+
+          echo "image_tag=${IMAGE_TAG}" >> "$GITHUB_OUTPUT"
+          echo "values_file=${VALUES_FILE}" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout main branch for GitOps update
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: main
+          token: ${{ secrets.GITOPS_PAT || github.token }}
+
+      - name: Update Helm values and Kubernetes manifest image tag
+        env:
+          IMAGE_TAG: ${{ steps.target.outputs.image_tag }}
+          VALUES_FILE: ${{ steps.target.outputs.values_file }}
+          ECR_REGISTRY: ${{ vars.ECR_REGISTRY }}
+          ECR_REPOSITORY: ${{ vars.ECR_REPOSITORY || 'netflix-clone' }}
+        run: |
+          python3 - <<'PY'
+          import os
+          import re
+          from pathlib import Path
+
+          image_tag = os.environ["IMAGE_TAG"]
+          values_file = Path(os.environ["VALUES_FILE"])
+          ecr_registry = os.environ.get("ECR_REGISTRY", "").strip()
+          ecr_repo = os.environ.get("ECR_REPOSITORY", "netflix-clone").strip()
+
+          text = values_file.read_text(encoding="utf-8")
+          if ecr_registry:
+              full_repo = f"{ecr_registry}/{ecr_repo}"
+              text = re.sub(
+                  r'(^\s*repository:\s*).*$',
+                  rf'\g<1>"{full_repo}"',
+                  text,
+                  count=1,
+                  flags=re.MULTILINE,
+              )
+          text = re.sub(
+              r'(^\s*tag:\s*).*$',
+              rf'\g<1>"{image_tag}"',
+              text,
+              count=1,
+              flags=re.MULTILINE,
+          )
+          values_file.write_text(text, encoding="utf-8")
+
+          k8s_deploy = Path("kubernetes/deployment.yaml")
+          if k8s_deploy.exists():
+              k8s_text = k8s_deploy.read_text(encoding="utf-8")
+              target_repo = f"{ecr_registry}/{ecr_repo}" if ecr_registry else "123456789012.dkr.ecr.us-east-1.amazonaws.com/netflix-clone"
+              k8s_text = re.sub(
+                  r'(^\s*image:\s*).*$',
+                  rf'\g<1>{target_repo}:{image_tag}',
+                  k8s_text,
+                  count=1,
+                  flags=re.MULTILINE,
+              )
+              k8s_deploy.write_text(k8s_text, encoding="utf-8")
+          PY
+
+      - name: Commit and push GitOps configuration update
+        id: git_push
+        env:
+          IMAGE_TAG: ${{ steps.target.outputs.image_tag }}
+          VALUES_FILE: ${{ steps.target.outputs.values_file }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          if git diff --quiet; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            echo "No manifest changes detected for ${IMAGE_TAG}."
+            exit 0
+          fi
+
+          git add "$VALUES_FILE" kubernetes/deployment.yaml
+          git commit -m "chore(gitops): update netflix image tag to ${IMAGE_TAG} [skip ci]"
+          git push origin main
+          echo "changed=true" >> "$GITHUB_OUTPUT"
+          echo "gitops_commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Trigger ArgoCD synchronization and verify deployment health
+        if: ${{ steps.git_push.outputs.changed == 'true' && (inputs.verify_argocd == true || (secrets.ARGOCD_SERVER != '' && secrets.ARGOCD_AUTH_TOKEN != '')) }}
+        env:
+          ARGOCD_SERVER: ${{ secrets.ARGOCD_SERVER }}
+          ARGOCD_AUTH_TOKEN: ${{ secrets.ARGOCD_AUTH_TOKEN }}
+          ARGOCD_APP_NAME: ${{ vars.ARGOCD_APP_NAME || 'netflix-devsecops' }}
+          ARGOCD_VERSION: "v2.13.2"
+        run: |
+          curl -sSL -o /usr/local/bin/argocd "https://github.com/argoproj/argocd/releases/download/${ARGOCD_VERSION}/argocd-linux-amd64"
+          chmod +x /usr/local/bin/argocd
+          argocd app sync "$ARGOCD_APP_NAME" --server "$ARGOCD_SERVER" --grpc-web
+          argocd app wait "$ARGOCD_APP_NAME" --server "$ARGOCD_SERVER" --grpc-web --health --sync --timeout 300
+          argocd app get "$ARGOCD_APP_NAME" --server "$ARGOCD_SERVER" --grpc-web
+
+      - name: Write GitOps deployment and rollback summary
+        if: always()
+        env:
+          IMAGE_TAG: ${{ steps.target.outputs.image_tag }}
+          VALUES_FILE: ${{ steps.target.outputs.values_file }}
+          GITOPS_COMMIT: ${{ steps.git_push.outputs.gitops_commit }}
+        run: |
+          {
+            echo "## GitOps Continuous Deployment Summary"
+            echo ""
+            echo "- **Target Image Tag:** \`${IMAGE_TAG}\`"
+            echo "- **Updated Values File:** \`${VALUES_FILE}\`"
+            echo "- **GitOps Commit:** \`${GITOPS_COMMIT:-unchanged}\`"
+            echo "- **Primary Deployment Controller:** ArgoCD (\`argocd/application.yaml\`)"
+            echo ""
+            echo "### Rollback Instructions"
+            echo "1. **GitOps Revert (Recommended):** \`git revert ${GITOPS_COMMIT:-HEAD} && git push origin main\` — ArgoCD will automatically self-heal and roll back EKS pods."
+            echo "2. **ArgoCD CLI Rollback:** \`argocd app history netflix-devsecops\` followed by \`argocd app rollback netflix-devsecops <REVISION_ID>\`."
+            echo "3. **Emergency Re-deploy via Workflow Dispatch:** Run \`cd.yml\` manually with the previous \`sha-<commit>\` tag."
+          } >> "$GITHUB_STEP_SUMMARY"

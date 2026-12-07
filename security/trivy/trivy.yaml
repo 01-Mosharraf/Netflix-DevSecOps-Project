@@ -1,0 +1,21 @@
+# Trivy Central Configuration
+# Used by GitHub Actions CI/CD workflows and local security checks
+
+severity:
+  - CRITICAL
+  - HIGH
+
+# Default timeout for large container layers or vulnerability DB downloads
+timeout: 10m0s
+
+scan:
+  scanners:
+    - vuln
+    - secret
+    - misconfig
+  skip-dirs:
+    - application/node_modules
+    - application/dist
+    - application/.test-dist
+    - .git
+    - screenshots
