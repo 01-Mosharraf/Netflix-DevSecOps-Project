@@ -7,7 +7,7 @@
     "dev": "vite",
     "build": "tsc && vite build",
     "typecheck": "tsc --noEmit",
-    "test": "tsc src/utils/common.ts --outDir .test-dist --module commonjs --target es2020 --skipLibCheck && node --test tests/*.test.mjs",
+    "test": "tsc src/utils/common.ts --outDir .test-dist --module es2020 --target es2020 --skipLibCheck && node --test tests/*.test.mjs",
     "preview": "vite preview"
   },
   "dependencies": {

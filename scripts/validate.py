@@ -73,7 +73,11 @@ def validate_workflows() -> None:
         if "permissions" not in data:
             fail(f"{rel}: missing top-level least-privilege 'permissions'")
         for job_id, job in (data.get("jobs") or {}).items():
+            if "secrets." in str(job.get("if", "")):
+                fail(f"{rel} (job {job_id}): 'secrets' context cannot be used in job-level 'if:'")
             for step in job.get("steps") or []:
+                if "secrets." in str(step.get("if", "")):
+                    fail(f"{rel} (job {job_id}): 'secrets' context cannot be used in step-level 'if:'")
                 uses = step.get("uses")
                 if uses and not sha_pin_re.match(uses):
                     fail(f"{rel} (job {job_id}): action '{uses}' is not pinned to a 40-char commit SHA")

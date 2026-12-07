@@ -1,14 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createRequire } from "node:module";
-
-const require = createRequire(import.meta.url);
-const {
+import {
   formatMinuteToReadable,
   formatBytes,
   formatTime,
   getRandomNumber,
-} = require("../.test-dist/common.js");
+} from "../.test-dist/common.js";
 
 test("formatMinuteToReadable formats minutes under and over an hour", () => {
   assert.equal(formatMinuteToReadable(45), "45m");

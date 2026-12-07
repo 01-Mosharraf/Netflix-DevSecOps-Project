@@ -146,13 +146,23 @@ jobs:
           echo "gitops_commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
       - name: Trigger ArgoCD synchronization and verify deployment health
-        if: ${{ steps.git_push.outputs.changed == 'true' && (inputs.verify_argocd == true || (secrets.ARGOCD_SERVER != '' && secrets.ARGOCD_AUTH_TOKEN != '')) }}
+        if: ${{ steps.git_push.outputs.changed == 'true' }}
         env:
           ARGOCD_SERVER: ${{ secrets.ARGOCD_SERVER }}
           ARGOCD_AUTH_TOKEN: ${{ secrets.ARGOCD_AUTH_TOKEN }}
           ARGOCD_APP_NAME: ${{ vars.ARGOCD_APP_NAME || 'netflix-devsecops' }}
           ARGOCD_VERSION: "v2.13.2"
+          FORCE_VERIFY: ${{ inputs.verify_argocd == true }}
         run: |
+          if [ -z "$ARGOCD_SERVER" ] || [ -z "$ARGOCD_AUTH_TOKEN" ]; then
+            if [ "$FORCE_VERIFY" = "true" ]; then
+              echo "::error::verify_argocd was requested, but ARGOCD_SERVER or ARGOCD_AUTH_TOKEN secret is not set."
+              exit 1
+            fi
+            echo "ARGOCD_SERVER/ARGOCD_AUTH_TOKEN not configured; relying on ArgoCD automated Git polling."
+            exit 0
+          fi
+
           curl -sSL -o /usr/local/bin/argocd "https://github.com/argoproj/argocd/releases/download/${ARGOCD_VERSION}/argocd-linux-amd64"
           chmod +x /usr/local/bin/argocd
           argocd app sync "$ARGOCD_APP_NAME" --server "$ARGOCD_SERVER" --grpc-web
