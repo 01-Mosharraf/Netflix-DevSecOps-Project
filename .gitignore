@@ -1,0 +1,34 @@
+# Dependencies & test artifacts
+node_modules/
+application/node_modules/
+application/dist/
+application/build/
+application/.test-dist/
+coverage/
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# Environment files (never commit real API keys or credentials)
+.env
+.env.local
+.env.*.local
+application/.env
+application/.env.local
+application/.env.*.local
+
+# Scan reports & temporary artifacts
+trivy-*.txt
+trivy-*.json
+trivy-*.sarif
+*.sarif
+.scannerwork/
+dependency-check-report.*
+
+# OS & IDE files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp
